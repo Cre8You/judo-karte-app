@@ -126,6 +126,11 @@ class GeminiFallbackTest(unittest.TestCase):
         self.assertEqual(self.cooldowns[FLASH_3_8], 1000.0 + app.COOLDOWN_SECONDS['rate_limit_daily'])
         self.assertEqual(self.cooldowns[FLASH_3_6], 1000.0 + app.COOLDOWN_SECONDS['rate_limit'])
 
+    def test_zero_free_quota_is_remembered_like_unavailable(self):
+        with patch.object(app.time, 'time', return_value=1000.0):
+            self.generate(AUTO, [DummyError('Quota exceeded for metric: generate_content_free_tier_requests, limit: 0', code=429), ok('ok')], [FLASH_3_8, FLASH_3_6])
+        self.assertEqual(self.cooldowns[FLASH_3_8], 1000.0 + app.COOLDOWN_SECONDS['model_unavailable'])
+
     def test_other_errors_are_not_remembered(self):
         self.generate(AUTO, [DummyError(code=401)], [FLASH_3_8])
         self.assertEqual(self.cooldowns, {})

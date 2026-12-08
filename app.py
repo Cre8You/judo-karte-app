@@ -214,8 +214,13 @@ def _remember_failure(model_id: str, exc: Exception) -> None:
         seconds = COOLDOWN_SECONDS["model_unavailable"]
     elif is_rate_limit_error(exc):
         text = str(exc).lower().replace(" ", "")
-        daily = "perday" in text or "requestsperday" in text
-        seconds = COOLDOWN_SECONDS["rate_limit_daily" if daily else "rate_limit"]
+        # 「limit: 0」はそのキーの無料枠ではそもそも使えないモデル。回数に関係なく毎回失敗するので長く後回しにする。
+        no_free_quota = "limit:0" in text
+        daily = "perday" in text
+        if no_free_quota:
+            seconds = COOLDOWN_SECONDS["model_unavailable"]
+        else:
+            seconds = COOLDOWN_SECONDS["rate_limit_daily" if daily else "rate_limit"]
     else:
         return
     _model_cooldowns()[model_id] = time.time() + seconds

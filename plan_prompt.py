@@ -2,7 +2,6 @@ import datetime
 
 
 def build_rehabilitation_plan_prompt(
-    patient_id: str,
     joint: str,
     side: str,
     disease_name: str,
@@ -22,13 +21,10 @@ def build_rehabilitation_plan_prompt(
     clinical_note: str,
 ) -> str:
     """Build the prompt used only for rehabilitation plan document text."""
-    patient_id_for_prompt = patient_id or "未入力"
-
     return f"""あなたは臨床経験豊富な柔道整復師です。
 以下の入力データだけを使用し、リハビリテーション計画書へ転記する文章を作成してください。
 
 入力データ:
-・患者ID：{patient_id_for_prompt}
 ・対象関節・部位：{joint}
 ・左右：{side}
 ・傷病名：{disease_name}

@@ -19,9 +19,8 @@ PLAN_HEADINGS = [
 
 
 class PlanPromptTest(unittest.TestCase):
-    def build_prompt(self, patient_id="TEST-001"):
+    def build_prompt(self):
         return build_rehabilitation_plan_prompt(
-            patient_id=patient_id,
             joint="膝関節",
             side="右",
             disease_name="テスト用傷病名",
@@ -96,15 +95,9 @@ class PlanPromptTest(unittest.TestCase):
         self.assertIn("①評価結果に基づき治療内容を検討", prompt)
         self.assertIn("入力されていない具体的な運動名、物理療法、治療手技、回数、負荷量を勝手に追加しない", prompt)
 
-    def test_blank_patient_id_is_written_as_unentered(self):
-        prompt = self.build_prompt(patient_id="")
-
-        self.assertIn("・患者ID：未入力", prompt)
-
-    def test_entered_patient_id_is_written_unchanged(self):
-        prompt = self.build_prompt(patient_id="TEST-001")
-
-        self.assertIn("・患者ID：TEST-001", prompt)
+    def test_patient_id_is_never_sent_to_ai(self):
+        # 個人を特定できる情報をAIへ送らないため、患者IDの欄自体をなくした。
+        self.assertNotIn("患者ID", self.build_prompt())
 
     def test_includes_all_supplied_assessment_data(self):
         prompt = self.build_prompt()

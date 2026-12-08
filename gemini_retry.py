@@ -5,9 +5,9 @@ from time import sleep
 import gemini_client
 from gemini_errors import is_service_unavailable_error
 
-# Shorter than before (1, 2, 4): after 2 retries the app moves on to the next
-# model instead of keeping the user waiting.
-RETRY_DELAYS = (1, 2)
+# 混雑（503）のときは同じモデルで1回だけ再試行し、だめなら次の無料モデルへ移る。
+# 切り替え先のモデルが5つに増えたので、1つのモデルで何度も待つより早く結果が出やすい。
+RETRY_DELAYS = (2,)
 
 
 def open_stream_with_retry(client, model_id: str, prompt: str):

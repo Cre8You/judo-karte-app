@@ -1,5 +1,6 @@
 import datetime
 import logging
+import copy
 import time
 from typing import Dict, List
 
@@ -17,6 +18,14 @@ from gemini_errors import (
     is_service_unavailable_error,
 )
 from gemini_retry import open_stream_with_retry
+from input_backup import (
+    MODE_NAMES,
+    build_backup_file_name,
+    build_backup_text,
+    build_reset_value,
+    is_backup_target_key,
+    parse_backup_text,
+)
 
 st.set_page_config(page_title="柔道整復師カルテAIアシスタント", layout="wide")
 
@@ -303,12 +312,117 @@ def show_saved_result(result_key: str) -> None:
         st.rerun()
 
 
+MODE_LABELS = {"new": "① 新患カルテ作成", "plan": "② リハビリテーション計画書作成"}
+MODE_STATE_KEY = "app_mode"
+BACKUP_UPLOADER_KEY = "backup_uploader"
+BACKUP_MESSAGE_STATE_KEY = "backup_load_message"
+# 入力欄の初期値（最初に表示されたときの値）。読み込み前に入力を初期値へ戻すために覚えておく
+WIDGET_DEFAULTS_STATE_KEY = "_widget_defaults"
+BACKUP_LOADED_KEYS_STATE_KEY = "_backup_loaded_keys"
+
+
+def remember_input_defaults() -> None:
+    """画面の最後に呼び、初めて表示された入力欄の値を初期値として覚える（読み込んだ値は除く）。"""
+    defaults = st.session_state.setdefault(WIDGET_DEFAULTS_STATE_KEY, {})
+    loaded_keys = st.session_state.get(BACKUP_LOADED_KEYS_STATE_KEY, set())
+    for key in list(st.session_state.keys()):
+        key = str(key)
+        if key in defaults or key in loaded_keys:
+            continue
+        if any(is_backup_target_key(key, mode) for mode in MODE_LABELS):
+            defaults[key] = copy.deepcopy(st.session_state[key])
+
+
+def restore_input_defaults(mode: str) -> None:
+    """そのモードの入力欄を初期値に戻す。
+
+    del や clear() では画面側に古い入力が残るため、各キーへ初期値を「代入」して画面にも反映させる。
+    """
+    defaults = st.session_state.get(WIDGET_DEFAULTS_STATE_KEY, {})
+    today = today_jst()
+    for key in list(st.session_state.keys()):
+        key = str(key)
+        if not is_backup_target_key(key, mode):
+            continue
+        current_value = st.session_state[key]
+        if isinstance(current_value, datetime.date):
+            st.session_state[key] = today
+        elif key in defaults:
+            st.session_state[key] = copy.deepcopy(defaults[key])
+        else:
+            st.session_state[key] = build_reset_value(current_value, today)
+    st.session_state.pop(f"{mode}_result", None)
+
+
+def load_input_backup() -> None:
+    """サイドバーの「読み込む」ボタンで実行。
+
+    コールバックは画面を作る前に動くので、ここなら入力欄の値を安全に書き換えられる。
+    """
+    uploaded_file = st.session_state.get(BACKUP_UPLOADER_KEY)
+    if uploaded_file is None:
+        st.session_state[BACKUP_MESSAGE_STATE_KEY] = ("warning", "先に読み込むファイルを選んでください。")
+        return
+    try:
+        mode, values = parse_backup_text(uploaded_file.getvalue().decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        st.session_state[BACKUP_MESSAGE_STATE_KEY] = ("error", "文字コードを読み取れませんでした。このアプリで保存したファイルか確認してください。")
+        return
+    except ValueError as error:
+        st.session_state[BACKUP_MESSAGE_STATE_KEY] = ("error", str(error))
+        return
+    # 今の入力を初期値に戻してから、ファイルの内容に置き換える（前の患者の入力を残さないため）
+    restore_input_defaults(mode)
+    for key, value in values.items():
+        st.session_state[key] = value
+    st.session_state[BACKUP_LOADED_KEYS_STATE_KEY] = set(values.keys())
+    st.session_state[MODE_STATE_KEY] = MODE_LABELS[mode]  # 保存したときの画面に切り替える
+    st.session_state[BACKUP_MESSAGE_STATE_KEY] = (
+        "success",
+        f"{MODE_NAMES[mode]}の入力内容を読み込みました（{len(values)}項目）。内容を確認してから生成してください。",
+    )
+
+
+def render_input_backup_download(mode: str) -> None:
+    """生成ボタンの近くに置く「入力内容をファイルに保存」ボタン。エラーで生成できなかったときの控え用。"""
+    exported_at = datetime.datetime.now(JST)
+    st.download_button(
+        "📄 入力内容をファイルに保存（エラー時の控え）",
+        data=build_backup_text(st.session_state, mode, exported_at).encode("utf-8-sig"),
+        file_name=build_backup_file_name(mode, exported_at),
+        mime="text/plain",
+        on_click="ignore",  # 押しても画面を再実行しない（生成結果が消えないように）
+        key=f"{mode}_backup_download",
+        width="stretch",
+        help="今の入力内容をテキストファイルで保存します。サイドバーの「保存した入力内容を読み込む」で元に戻せます。",
+    )
+    st.caption(
+        "保存したファイルには患者さんの評価内容が含まれます（APIキーは含みません）。"
+        "院内のPCにだけ保存し、使い終わったら削除してください。"
+    )
+
+
+def render_backup_loader() -> None:
+    """サイドバーの読み込み欄。ファイルを選んでからボタンを押す2段階にして、誤って上書きしないようにする。"""
+    with st.expander("📂 保存した入力内容を読み込む", expanded=bool(st.session_state.get(BACKUP_MESSAGE_STATE_KEY))):
+        st.file_uploader("「入力内容をファイルに保存」で保存したファイル（.txt）", type=["txt"], key=BACKUP_UPLOADER_KEY)
+        st.button(
+            "📥 この内容を読み込む（今の入力は上書きされます）",
+            key="btn_load_backup",
+            on_click=load_input_backup,
+            width="stretch",
+        )
+        message = st.session_state.pop(BACKUP_MESSAGE_STATE_KEY, None)
+        if message:
+            getattr(st, message[0])(message[1])
+
+
 def render_new_patient_mode(gemini_key: str, selected_model: str) -> None:
     with st.sidebar:
         st.divider()
         st.header("📋 分類設定")
-        category = st.selectbox("【疾患分類】を選択", ["骨折", "捻挫", "脱臼", "慢性疾患"])
-        region = st.selectbox("【部位】を選択", ["上肢", "下肢", "体幹"])
+        category = st.selectbox("【疾患分類】を選択", ["骨折", "捻挫", "脱臼", "慢性疾患"], key="new_category")
+        region = st.selectbox("【部位】を選択", ["上肢", "下肢", "体幹"], key="new_region")
 
     st.header(f"📝 新患カルテ入力（{category} - {region}）")
     c_info1, c_info2 = st.columns(2)
@@ -394,6 +508,8 @@ def render_new_patient_mode(gemini_key: str, selected_model: str) -> None:
     next_visit = st.text_input("📅 次回", placeholder="例：明日、固定の適合状態確認および症状経過観察のため来院予定。", key="new_next_visit")
     st.divider()
 
+    # エラーで生成できなかったときに備えて、入力内容をファイルに控えられるようにする
+    render_input_backup_download("new")
     if st.button("🚀 カルテ生成開始", width="stretch", key="new_generate"):
         if not gemini_key:
             st.error("APIキーを入力してください")
@@ -546,6 +662,7 @@ def render_plan_mode(gemini_key: str, selected_model: str) -> None:
         )
         st.caption("未入力の項目は、AIが『評価情報なし』として扱います。")
 
+        render_input_backup_download("plan")
         if st.button("🚀 計画書生成開始", width="stretch", key="plan_generate"):
             validation_warning = validate_plan_inputs(disease_name, onset_date, rehab_start_date)
             if not gemini_key:
@@ -581,7 +698,8 @@ def main() -> None:
     st.title("🦴 柔道整復師カルテAIアシスタント")
     with st.sidebar:
         st.header("🧭 作成モード")
-        mode = st.radio("使用する機能を選択", ["① 新患カルテ作成", "② リハビリテーション計画書作成"])
+        mode = st.radio("使用する機能を選択", list(MODE_LABELS.values()), key=MODE_STATE_KEY)
+        render_backup_loader()
         st.divider()
         st.header("🔑 AI設定")
         gemini_key = st.text_input("Gemini APIキーを入力", type="password")
@@ -591,10 +709,11 @@ def main() -> None:
         st.caption("ふだんは『おまかせ』のままでOKです。上限や混雑のときは、別の無料モデルへ自動で切り替えます。")
         selected_model = MODEL_OPTIONS[selected_label]
 
-    if mode == "① 新患カルテ作成":
+    if mode == MODE_LABELS["new"]:
         render_new_patient_mode(gemini_key, selected_model)
     else:
         render_plan_mode(gemini_key, selected_model)
+    remember_input_defaults()
 
 
 if __name__ == "__main__":

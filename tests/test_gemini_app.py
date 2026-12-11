@@ -135,6 +135,18 @@ class GeminiAppTest(unittest.TestCase):
         self.assertNotIn('部位2テスト', prompt)
         self.assertIn('■対象部位', prompt)
 
+    def test_special_tests_send_only_performed_results(self):
+        results = {
+            'Lachman test': {'result': '陽性', 'note': '終末感なし'},
+            'McMurray test': {'result': '未実施', 'note': ''},
+            'Thessaly test': {'result': '陰性', 'note': ''},
+        }
+        import app
+        self.assertEqual(app.format_special_results(results),
+                         '・Lachman test：陽性（終末感なし）\n・Thessaly test：陰性\n・上記以外のテストは未実施')
+        self.assertEqual(app.format_special_results({'A': {'result': '未実施', 'note': ''}}), '・すべて未実施')
+        self.assertEqual(app.format_special_results({'A': {'result': '陰性', 'note': ''}}), '・A：陰性')
+
     def test_new_patient_prompt_includes_onset_date(self):
         import datetime
         with patch('gemini_client.make_client'), patch('gemini_client.open_stream', return_value=('ok', iter([]))) as opener:

@@ -7,7 +7,7 @@ from typing import Dict, List
 import streamlit as st
 
 import gemini_client
-from evaluation_config import JOINT_CONFIG, NRS_OPTIONS, ROM_FACTORS, SIDE_OPTIONS, SPECIAL_TEST_RESULTS
+from evaluation_config import JOINT_CONFIG, NRS_OPTIONS, ROM_FACTORS, SIDE_OPTIONS, SPECIAL_TEST_HELP, SPECIAL_TEST_RESULTS
 from plan_prompt import MAX_PLAN_PARTS, PlanPart, build_rehabilitation_plan_prompt
 from plan_validation import validate_plan_inputs
 from gemini_errors import (
@@ -152,25 +152,28 @@ def render_binary_assessment(title: str, icon: str, key_base: str, items: List[s
 def render_special_tests(key_base: str, tests: List[str]) -> Dict[str, Dict[str, str]]:
     results: Dict[str, Dict[str, str]] = {}
     st.subheader("🧪 スペシャルテスト")
-    st.caption("各テストの結果を選び、陽性・判定困難の場合は所見を補足できます。")
-    for index, test_name in enumerate(tests):
-        result_col, note_col = st.columns([1.4, 2.6])
-        with result_col:
-            result = st.selectbox(
-                test_name,
-                SPECIAL_TEST_RESULTS,
-                key=f"{key_base}_special_result_{index}",
-            )
-        with note_col:
-            note = ""
-            if result in ["陽性", "判定困難"]:
-                note = st.text_input(
-                    f"{test_name}の所見（任意）",
-                    placeholder="例：疼痛誘発、不安感、弛緩性、クリックなど",
-                    key=f"{key_base}_special_note_{index}",
+    st.caption("各テストの結果を選び、陽性・判定困難の場合は所見を補足できます。テスト名の横の「？」で方法と陽性所見を確認できます。")
+    # テストが増えたので、3列に並べて縦に長くなりすぎないようにする。所見欄は陽性・判定困難のときだけ出す。
+    columns_per_row = 3
+    for row_start in range(0, len(tests), columns_per_row):
+        columns = st.columns(columns_per_row)
+        for offset, test_name in enumerate(tests[row_start:row_start + columns_per_row]):
+            index = row_start + offset
+            with columns[offset]:
+                result = st.selectbox(
+                    test_name,
+                    SPECIAL_TEST_RESULTS,
+                    key=f"{key_base}_special_result_{index}",
+                    help=SPECIAL_TEST_HELP.get(test_name),  # 「？」に方法と陽性所見を表示
                 )
-        results[test_name] = {"result": result, "note": note}
-        st.divider()
+                note = ""
+                if result in ["陽性", "判定困難"]:
+                    note = st.text_input(
+                        f"{test_name}の所見（任意）",
+                        placeholder="例：疼痛誘発、不安感、クリック",
+                        key=f"{key_base}_special_note_{index}",
+                    )
+            results[test_name] = {"result": result, "note": note}
     return results
 
 
@@ -191,10 +194,21 @@ def format_binary_results(results: Dict[str, str]) -> str:
 
 
 def format_special_results(results: Dict[str, Dict[str, str]]) -> str:
+    """実施したテストだけを並べ、残りは「上記以外は未実施」とまとめる。
+
+    テストが部位あたり最大17項目に増えたため、未実施を1行ずつ送るとAIへの入力が長くなり、
+    実施した結果が埋もれやすくなる。
+    """
     lines = []
     for test_name, data in results.items():
+        if data["result"] == "未実施":
+            continue
         suffix = f"（{data['note']}）" if data["note"] else ""
         lines.append(f"・{test_name}：{data['result']}{suffix}")
+    if not lines:
+        return "・すべて未実施"
+    if len(lines) < len(results):
+        lines.append("・上記以外のテストは未実施")
     return "\n".join(lines)
 
 

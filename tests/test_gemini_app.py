@@ -83,12 +83,57 @@ class GeminiAppTest(unittest.TestCase):
                 self.assertEqual([item.value for item in at.text_area if item.label == 'Copy & Paste'], ['残る結果'])
                 self.assertTrue(any('前回生成分' in item.value for item in at.subheader))
 
-    def test_plan_mode_has_item_tabs_and_no_patient_id(self):
+    def open_plan(self):
         at = AppTest.from_file(APP_PATH).run()
         at.sidebar.radio[0].set_value(at.sidebar.radio[0].options[1]).run()
-        self.assertEqual([tab.label for tab in at.tabs][:2], ['① 基本情報', '② 疼痛'])
-        self.assertEqual(len(at.tabs), 8)
+        return at
+
+    def top_tab_labels(self, at):
+        return [tab.label for tab in at.tabs if tab.label[0] in '①②③④⑤⑥⑦⑧⑨']
+
+    def test_plan_mode_has_part_tabs_and_no_patient_id(self):
+        at = self.open_plan()
+        self.assertEqual(self.top_tab_labels(at), ['① 基本情報', '② 部位1：頸部（右）', '③ 生活・所見', '④ 生成'])
         self.assertFalse(any('患者ID' in item.label for item in at.text_input))
+
+    def test_three_parts_add_tabs_and_go_into_one_prompt(self):
+        at = self.open_plan()
+        at.radio(key='plan_part_count').set_value(3).run()
+        at.selectbox(key='plan_joint').set_value('膝関節')
+        at.selectbox(key='plan_p2_joint').set_value('膝関節')
+        at.selectbox(key='plan_p2_side').set_value('左')
+        at.selectbox(key='plan_p3_joint').set_value('足関節').run()
+        self.assertEqual(self.top_tab_labels(at), [
+            '① 基本情報', '② 部位1：膝関節（右）', '③ 部位2：膝関節（左）', '④ 部位3：足関節（右）', '⑤ 生活・所見', '⑥ 生成'])
+        # 右膝と左膝は別々のキーなので、片方の入力がもう片方に入らない
+        at.checkbox(key='plan_膝関節_rom_0_positive').check().run()
+        self.assertFalse(at.checkbox(key='plan_p2_膝関節_rom_0_positive').value)
+        at.text_input(key='plan_disease_name').set_value('右膝テスト')
+        at.text_input(key='plan_p2_disease_name').set_value('左膝テスト')
+        at.sidebar.text_input[0].set_value('DUMMY_API_KEY')
+        at.button(key='plan_generate').click().run()
+        self.assertTrue(any('部位3の傷病名' in w.value for w in at.warning))
+        with patch('gemini_client.make_client'), patch('gemini_client.open_stream', return_value=('ok', iter([]))) as opener:
+            at.text_input(key='plan_p3_disease_name').set_value('足関節テスト')
+            at.button(key='plan_generate').click().run()
+            prompt = opener.call_args.args[2]
+        for text in ['■部位1：右膝関節', '■部位2：左膝関節', '■部位3：右足関節', '右膝テスト', '左膝テスト', '足関節テスト', '3部位あります']:
+            self.assertIn(text, prompt)
+        self.assertIn('・屈曲：制限あり', prompt.split('■部位2')[0])
+        self.assertNotIn('・屈曲：制限あり', prompt.split('■部位2')[1])
+
+    def test_reducing_part_count_drops_extra_parts_from_prompt(self):
+        at = self.open_plan()
+        at.radio(key='plan_part_count').set_value(2).run()
+        at.text_input(key='plan_p2_disease_name').set_value('部位2テスト').run()
+        at.radio(key='plan_part_count').set_value(1).run()
+        at.text_input(key='plan_disease_name').set_value('部位1テスト')
+        at.sidebar.text_input[0].set_value('DUMMY_API_KEY')
+        with patch('gemini_client.make_client'), patch('gemini_client.open_stream', return_value=('ok', iter([]))) as opener:
+            at.button(key='plan_generate').click().run()
+            prompt = opener.call_args.args[2]
+        self.assertNotIn('部位2テスト', prompt)
+        self.assertIn('■対象部位', prompt)
 
     def test_new_patient_prompt_includes_onset_date(self):
         import datetime

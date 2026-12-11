@@ -1,7 +1,7 @@
 import datetime
 import unittest
 
-from plan_prompt import build_rehabilitation_plan_prompt
+from plan_prompt import PlanPart, build_rehabilitation_plan_prompt
 
 
 PLAN_HEADINGS = [
@@ -19,13 +19,12 @@ PLAN_HEADINGS = [
 
 
 class PlanPromptTest(unittest.TestCase):
-    def build_prompt(self):
-        return build_rehabilitation_plan_prompt(
+    def make_part(self, **overrides):
+        values = dict(
             joint="膝関節",
             side="右",
             disease_name="テスト用傷病名",
             onset_date=datetime.date(2026, 1, 10),
-            rehab_start_date=datetime.date(2026, 1, 11),
             rest_nrs=1,
             movement_nrs=4,
             night_nrs="未評価",
@@ -36,6 +35,14 @@ class PlanPromptTest(unittest.TestCase):
             mmt_summary="・膝関節伸展：筋力低下あり",
             sensory_summary="・膝前面：感覚異常なし",
             special_summary="・Lachman test：未実施",
+        )
+        values.update(overrides)
+        return PlanPart(**values)
+
+    def build_prompt(self, parts=None):
+        return build_rehabilitation_plan_prompt(
+            parts=parts or [self.make_part()],
+            rehab_start_date=datetime.date(2026, 1, 11),
             participation="テスト用参加制限",
             clinical_note="テスト用柔道整復師所見",
         )
@@ -128,6 +135,38 @@ class PlanPromptTest(unittest.TestCase):
 
         self.assertIn("あなたは臨床経験豊富な柔道整復師です", prompt)
         self.assertNotIn("理学療法士", prompt)
+
+
+class MultiPartPlanPromptTest(PlanPromptTest):
+    """3部位でも10項目の見出し・文字数の上限・各ルールが同じように入ることを確認する（親クラスのテストを再実行）。"""
+
+    def build_prompt(self, parts=None):
+        return super().build_prompt(parts or [
+            self.make_part(),
+            self.make_part(joint="足関節", side="左", disease_name="足関節テスト傷病名",
+                           rom_summary="・背屈：制限なし", special_summary="・Talar Tilt test：陽性"),
+            self.make_part(joint="膝関節", side="左", disease_name="左膝テスト傷病名"),
+        ])
+
+    def test_each_part_is_labeled_and_kept_separate(self):
+        prompt = self.build_prompt()
+        for label in ["■部位1：右膝関節", "■部位2：左足関節", "■部位3：左膝関節"]:
+            self.assertIn(label, prompt)
+        self.assertIn("足関節テスト傷病名", prompt)
+        self.assertIn("・Talar Tilt test：陽性", prompt)
+        self.assertIn("3部位あります", prompt)
+        self.assertIn("部位名を短く添えて", prompt)
+        self.assertLess(prompt.index("■部位2"), prompt.index("・Talar Tilt test：陽性"))
+
+    def test_single_part_has_no_multi_part_rule(self):
+        prompt = super().build_prompt()
+        self.assertNotIn("複数部位のルール", prompt)
+        self.assertIn("■対象部位", prompt)
+
+    def test_rejects_zero_or_four_parts(self):
+        for parts in [[], [self.make_part()] * 4]:
+            with self.subTest(count=len(parts)), self.assertRaises(ValueError):
+                build_rehabilitation_plan_prompt(parts, datetime.date(2026, 1, 11), "", "")
 
 
 if __name__ == "__main__":

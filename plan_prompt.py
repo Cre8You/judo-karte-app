@@ -1,52 +1,86 @@
 import datetime
+from dataclasses import dataclass
+from typing import List
+
+MAX_PLAN_PARTS = 3
+
+
+@dataclass
+class PlanPart:
+    """計画書の1部位分の入力（部位ごとに入力する項目）。"""
+
+    joint: str
+    side: str
+    disease_name: str
+    onset_date: datetime.date
+    rest_nrs: object
+    movement_nrs: object
+    night_nrs: object
+    pain_location: str
+    pain_trigger: str
+    pain_quality: str
+    rom_summary: str
+    mmt_summary: str
+    sensory_summary: str
+    special_summary: str
+
+
+def _format_part(number: int, part: PlanPart, total: int) -> str:
+    title = f"■部位{number}：{part.side}{part.joint}" if total > 1 else "■対象部位"
+    return f"""{title}
+・対象関節・部位：{part.joint}
+・左右：{part.side}
+・傷病名：{part.disease_name}
+・発症日：{part.onset_date.strftime('%Y年%m月%d日')}
+・安静時NRS：{part.rest_nrs}
+・動作時NRS：{part.movement_nrs}
+・夜間痛NRS：{part.night_nrs}
+・疼痛部位：{part.pain_location or '未入力'}
+・疼痛を誘発する動作：{part.pain_trigger or '未入力'}
+・疼痛の性質：{part.pain_quality or '未入力'}
+・ROM評価とROM制限因子：
+{part.rom_summary}
+・MMT評価：
+{part.mmt_summary}
+・感覚検査：
+{part.sensory_summary}
+・スペシャルテスト：
+{part.special_summary}"""
 
 
 def build_rehabilitation_plan_prompt(
-    joint: str,
-    side: str,
-    disease_name: str,
-    onset_date: datetime.date,
+    parts: List[PlanPart],
     rehab_start_date: datetime.date,
-    rest_nrs: object,
-    movement_nrs: object,
-    night_nrs: object,
-    pain_location: str,
-    pain_trigger: str,
-    pain_quality: str,
-    rom_summary: str,
-    mmt_summary: str,
-    sensory_summary: str,
-    special_summary: str,
     participation: str,
     clinical_note: str,
 ) -> str:
-    """Build the prompt used only for rehabilitation plan document text."""
+    """Build the prompt used only for rehabilitation plan document text (1〜3部位をまとめて1つの計画書にする)."""
+    if not 1 <= len(parts) <= MAX_PLAN_PARTS:
+        raise ValueError(f"部位は1〜{MAX_PLAN_PARTS}つで指定してください")
+    part_blocks = "\n\n".join(_format_part(i + 1, part, len(parts)) for i, part in enumerate(parts))
+    multi_part_rule = ""
+    if len(parts) > 1:
+        # 部位が複数でも、計画書の欄の大きさは同じなので文字数の上限は変えない
+        multi_part_rule = f"""
+複数部位のルール:
+・入力データには{len(parts)}部位あります。すべての部位を1つの計画書にまとめてください。
+・疼痛、筋力、感覚異常、可動域の各項目は、「膝：〜／足：〜」のように部位名を短く添えて書き分けてください。
+・部位名を添えても、各項目の文字数の上限は全体で守ってください。
+・目標、治療方針、治療内容、対応方針は、部位ごとに分けず全体として1つにまとめてください。
+・ある部位の評価結果を、別の部位の結果として書かないでください。
+"""
+
     return f"""あなたは臨床経験豊富な柔道整復師です。
 以下の入力データだけを使用し、リハビリテーション計画書へ転記する文章を作成してください。
 
 入力データ:
-・対象関節・部位：{joint}
-・左右：{side}
-・傷病名：{disease_name}
-・発症日：{onset_date.strftime('%Y年%m月%d日')}
+{part_blocks}
+
+■全体
 ・リハ開始日：{rehab_start_date.strftime('%Y年%m月%d日')}
-・安静時NRS：{rest_nrs}
-・動作時NRS：{movement_nrs}
-・夜間痛NRS：{night_nrs}
-・疼痛部位：{pain_location or '未入力'}
-・疼痛を誘発する動作：{pain_trigger or '未入力'}
-・疼痛の性質：{pain_quality or '未入力'}
-・ROM評価とROM制限因子：
-{rom_summary}
-・MMT評価：
-{mmt_summary}
-・感覚検査：
-{sensory_summary}
-・スペシャルテスト：
-{special_summary}
 ・生活上の困りごと・参加制限：{participation or '未入力'}
 ・柔道整復師所見・補足：{clinical_note or '未入力'}
-
+{multi_part_rule}
 出力全体のルール:
 ・挨拶や前置きは不要です。最初から計画書の項目を出力してください。
 ・以下の10項目だけを、指定された見出しと順番で出力してください。

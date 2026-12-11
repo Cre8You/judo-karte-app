@@ -130,6 +130,24 @@ class BackupScreenTest(unittest.TestCase):
         self.assertTrue(at.checkbox(key='plan_膝関節_rom_0_positive').value)
         self.assertEqual(at.multiselect(key='plan_膝関節_rom_factors_0').value, ['疼痛'])
 
+    def test_multi_part_backup_restores_part_count_and_second_part(self):
+        at = AppTest.from_file(APP_PATH).run()
+        _, values = parse_backup_text(build_backup_text({
+            'plan_part_count': 2,
+            'plan_disease_name': '部位1の傷病名',
+            'plan_p2_joint': '足関節',
+            'plan_p2_side': '左',
+            'plan_p2_disease_name': '部位2の傷病名',
+            'plan_p2_足関節_rom_0_positive': True,
+        }, 'plan', EXPORTED_AT))
+        at.session_state['app_mode'] = app.MODE_LABELS['plan']
+        for key, value in values.items():
+            at.session_state[key] = value
+        at.run()
+        self.assertIn('③ 部位2：足関節（左）', [tab.label for tab in at.tabs])
+        self.assertEqual(at.text_input(key='plan_p2_disease_name').value, '部位2の傷病名')
+        self.assertTrue(at.checkbox(key='plan_p2_足関節_rom_0_positive').value)
+
     def test_both_modes_show_save_button_and_sidebar_loader(self):
         at = AppTest.from_file(APP_PATH).run()
         self.assertTrue(any('保存した入力内容を読み込む' in e.label for e in at.sidebar.expander))

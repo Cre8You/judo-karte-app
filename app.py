@@ -8,7 +8,7 @@ import streamlit as st
 
 import gemini_client
 from evaluation_config import JOINT_CONFIG, NRS_OPTIONS, ROM_FACTORS, SIDE_OPTIONS, SPECIAL_TEST_RESULTS
-from plan_prompt import build_rehabilitation_plan_prompt
+from plan_prompt import MAX_PLAN_PARTS, PlanPart, build_rehabilitation_plan_prompt
 from plan_validation import validate_plan_inputs
 from gemini_errors import (
     classify_gemini_error,
@@ -116,25 +116,25 @@ def exclusive_checkbox_pair(item_label: str, negative_label: str, positive_label
     return "未評価"
 
 
-def render_rom_assessment(joint: str, motions: List[str]) -> Dict[str, Dict[str, object]]:
+def render_rom_assessment(key_base: str, motions: List[str]) -> Dict[str, Dict[str, object]]:
     results: Dict[str, Dict[str, object]] = {}
     st.subheader("📐 ROM評価")
     st.caption("『制限なし』『制限あり』のどちらかを選択します。両方未選択は未評価です。")
     for index, motion in enumerate(motions):
-        status = exclusive_checkbox_pair(motion, "制限なし", "制限あり", f"plan_{joint}_rom_{index}")
+        status = exclusive_checkbox_pair(motion, "制限なし", "制限あり", f"{key_base}_rom_{index}")
         factors: List[str] = []
         if status == "制限あり":
             factors = st.multiselect(
                 f"{motion}の制限因子（複数選択可）",
                 ROM_FACTORS,
-                key=f"plan_{joint}_rom_factors_{index}",
+                key=f"{key_base}_rom_factors_{index}",
             )
         results[motion] = {"status": status, "factors": factors}
         st.divider()
     return results
 
 
-def render_binary_assessment(title: str, icon: str, joint: str, items: List[str], negative_label: str, positive_label: str, key_name: str) -> Dict[str, str]:
+def render_binary_assessment(title: str, icon: str, key_base: str, items: List[str], negative_label: str, positive_label: str, key_name: str) -> Dict[str, str]:
     results: Dict[str, str] = {}
     st.subheader(f"{icon} {title}")
     st.caption("両方未選択の場合は未評価です。")
@@ -143,13 +143,13 @@ def render_binary_assessment(title: str, icon: str, joint: str, items: List[str]
             item,
             negative_label,
             positive_label,
-            f"plan_{joint}_{key_name}_{index}",
+            f"{key_base}_{key_name}_{index}",
         )
         st.divider()
     return results
 
 
-def render_special_tests(joint: str, tests: List[str]) -> Dict[str, Dict[str, str]]:
+def render_special_tests(key_base: str, tests: List[str]) -> Dict[str, Dict[str, str]]:
     results: Dict[str, Dict[str, str]] = {}
     st.subheader("🧪 スペシャルテスト")
     st.caption("各テストの結果を選び、陽性・判定困難の場合は所見を補足できます。")
@@ -159,7 +159,7 @@ def render_special_tests(joint: str, tests: List[str]) -> Dict[str, Dict[str, st
             result = st.selectbox(
                 test_name,
                 SPECIAL_TEST_RESULTS,
-                key=f"plan_{joint}_special_result_{index}",
+                key=f"{key_base}_special_result_{index}",
             )
         with note_col:
             note = ""
@@ -167,7 +167,7 @@ def render_special_tests(joint: str, tests: List[str]) -> Dict[str, Dict[str, st
                 note = st.text_input(
                     f"{test_name}の所見（任意）",
                     placeholder="例：疼痛誘発、不安感、弛緩性、クリックなど",
-                    key=f"plan_{joint}_special_note_{index}",
+                    key=f"{key_base}_special_note_{index}",
                 )
         results[test_name] = {"result": result, "note": note}
         st.divider()
@@ -582,110 +582,179 @@ def count_evaluated(results: Dict[str, object]) -> str:
     return f"{done}/{len(results)}"
 
 
+CIRCLED_NUMBERS = "①②③④⑤⑥⑦⑧⑨"
+PART_COUNT_KEY = "plan_part_count"
+
+
+def part_key(part_index: int, name: str) -> str:
+    """部位ごとの入力欄のキー。
+
+    部位1は以前（1部位だけだった頃）と同じキーにして、前に保存したファイルを部位1として読み込めるようにする。
+    部位2・3は plan_p2_〜 / plan_p3_〜 にして、右膝と左膝のように同じ関節を選んでも入力がまざらないようにする。
+    """
+    return f"plan_{name}" if part_index == 0 else f"plan_p{part_index + 1}_{name}"
+
+
+def render_part_basic_info(part_index: int, part_count: int) -> Dict[str, object]:
+    """①基本情報タブの1部位分（関節・左右・傷病名・発症日）。"""
+    with st.container(border=True):
+        if part_count > 1:
+            st.markdown(f"#### 部位{part_index + 1}")
+        col1, col2, col3, col4 = st.columns([1.3, 0.8, 1.9, 1.2])
+        with col1:
+            joint = st.selectbox("対象関節・部位", list(JOINT_CONFIG.keys()), key=part_key(part_index, "joint"))
+        with col2:
+            side = st.selectbox("左右", SIDE_OPTIONS, key=part_key(part_index, "side"))
+        with col3:
+            disease_name = st.text_input(
+                "傷病名（必須）",
+                placeholder="例：右膝内側側副靱帯損傷",
+                key=part_key(part_index, "disease_name"),
+            )
+        with col4:
+            onset_date = st.date_input("発症日（受傷日）", today_jst(), key=part_key(part_index, "onset_date"))
+    return {"joint": joint, "side": side, "disease_name": disease_name, "onset_date": onset_date}
+
+
+def render_part_assessment(part_index: int, basic: Dict[str, object]) -> Dict[str, object]:
+    """部位タブの中身。疼痛〜スペシャルテストを小タブに分ける（縦に長くなりすぎないように）。"""
+    joint = str(basic["joint"])
+    config = JOINT_CONFIG[joint]
+    key_base = part_key(part_index, joint)
+    sub_tabs = st.tabs(["🔥 疼痛", "📐 ROM", "💪 MMT", "🖐️ 感覚", "🧪 スペシャルテスト"])
+    with sub_tabs[0]:
+        st.subheader("🔥 疼痛評価")
+        pain_col1, pain_col2, pain_col3 = st.columns(3)
+        with pain_col1:
+            rest_nrs = st.selectbox("安静時NRS", NRS_OPTIONS, key=part_key(part_index, "rest_nrs"))
+        with pain_col2:
+            movement_nrs = st.selectbox("動作時NRS", NRS_OPTIONS, key=part_key(part_index, "movement_nrs"))
+        with pain_col3:
+            night_nrs = st.selectbox("夜間痛NRS", NRS_OPTIONS, key=part_key(part_index, "night_nrs"))
+        pain_location = st.text_input("疼痛部位", placeholder="例：右膝関節内側、膝蓋骨周囲", key=part_key(part_index, "pain_location"))
+        pain_trigger = st.text_input("疼痛を誘発する動作", placeholder="例：階段降段、立ち上がり、歩行開始時", key=part_key(part_index, "pain_trigger"))
+        pain_quality = st.text_input("疼痛の性質", placeholder="例：鋭い痛み、鈍痛、灼熱感", key=part_key(part_index, "pain_quality"))
+    with sub_tabs[1]:
+        rom_results = render_rom_assessment(key_base, config["rom"])
+    with sub_tabs[2]:
+        mmt_results = render_binary_assessment("MMT評価", "💪", key_base, config["mmt"], "筋力低下なし", "筋力低下あり", "mmt")
+    with sub_tabs[3]:
+        sensory_results = render_binary_assessment("感覚検査", "🖐️", key_base, config["sensory"], "感覚異常なし", "感覚異常あり", "sensory")
+    with sub_tabs[4]:
+        special_results = render_special_tests(key_base, config["special_tests"])
+    return {
+        "rest_nrs": rest_nrs,
+        "movement_nrs": movement_nrs,
+        "night_nrs": night_nrs,
+        "pain_location": pain_location,
+        "pain_trigger": pain_trigger,
+        "pain_quality": pain_quality,
+        "rom": rom_results,
+        "mmt": mmt_results,
+        "sensory": sensory_results,
+        "special": special_results,
+    }
+
+
+def part_tab_label(number: int, part_index: int, basic: Dict[str, object]) -> str:
+    return f"{CIRCLED_NUMBERS[number - 1]} 部位{part_index + 1}：{basic['joint']}（{basic['side']}）"
+
+
 def render_plan_mode(gemini_key: str, selected_model: str) -> None:
     st.header("📑 リハビリテーション計画書入力")
-    st.info("上のタブを左から順に入力し、最後の『⑧ 生成』タブで計画書用の文章を作ります。")
+    st.info("上のタブを左から順に入力し、最後の『生成』タブで計画書用の文章を作ります。部位は最大3つまでまとめて1つの計画書にできます。")
 
-    # 項目ごとにタブで分ける（縦に長くなりすぎて見づらいため）。
-    # st.tabs はすべてのタブの中身を毎回描画するので、どのタブで入力しても値は残る。
-    tabs = st.tabs([
-        "① 基本情報",
-        "② 疼痛",
-        "③ ROM",
-        "④ MMT",
-        "⑤ 感覚",
-        "⑥ スペシャルテスト",
-        "⑦ 生活・所見",
-        "⑧ 生成",
-    ])
+    # 部位の数は先に決める（タブの数が変わるため）。値は①基本情報タブの選択欄と同じキーで共有する。
+    part_count = int(st.session_state.get(PART_COUNT_KEY, 1) or 1)
+    part_count = min(max(part_count, 1), MAX_PLAN_PARTS)
+    # 部位の基本情報（関節・左右）はタブ名に使うので、前回の入力値から先に読んでおく
+    preview = [
+        {
+            "joint": st.session_state.get(part_key(i, "joint"), list(JOINT_CONFIG.keys())[0]),
+            "side": st.session_state.get(part_key(i, "side"), SIDE_OPTIONS[0]),
+        }
+        for i in range(part_count)
+    ]
+    # タブ：①基本情報 → 部位ごとのタブ → 生活・所見 → 生成
+    labels = ["① 基本情報"]
+    labels += [part_tab_label(i + 2, i, preview[i]) for i in range(part_count)]
+    labels += [f"{CIRCLED_NUMBERS[part_count + 1]} 生活・所見", f"{CIRCLED_NUMBERS[part_count + 2]} 生成"]
+    tabs = st.tabs(labels)
 
     with tabs[0]:
         st.subheader("🧾 基本情報")
         st.caption("患者さんの氏名・IDなど個人を特定できる情報は入力しないでください（AIに送信されます）。")
-        base_col1, base_col2 = st.columns(2)
-        with base_col1:
-            joint = st.selectbox("対象関節・部位", list(JOINT_CONFIG.keys()), key="plan_joint")
-            disease_name = st.text_input(
-                "傷病名（必須）",
-                placeholder="例：右膝内側側副靱帯損傷",
-                key="plan_disease_name",
-            )
-        with base_col2:
-            side = st.selectbox("左右", SIDE_OPTIONS, key="plan_side")
-            onset_date = st.date_input("発症日（受傷日）", today_jst(), key="plan_onset_date")
-            rehab_start_date = st.date_input("リハ開始日", today_jst(), key="plan_rehab_start_date")
-
-    with tabs[1]:
-        st.subheader("🔥 疼痛評価")
-        pain_col1, pain_col2, pain_col3 = st.columns(3)
-        with pain_col1:
-            rest_nrs = st.selectbox("安静時NRS", NRS_OPTIONS, key="plan_rest_nrs")
-        with pain_col2:
-            movement_nrs = st.selectbox("動作時NRS", NRS_OPTIONS, key="plan_movement_nrs")
-        with pain_col3:
-            night_nrs = st.selectbox("夜間痛NRS", NRS_OPTIONS, key="plan_night_nrs")
-        pain_location = st.text_input("疼痛部位", placeholder="例：右膝関節内側、膝蓋骨周囲", key="plan_pain_location")
-        pain_trigger = st.text_input("疼痛を誘発する動作", placeholder="例：階段降段、立ち上がり、歩行開始時", key="plan_pain_trigger")
-        pain_quality = st.text_input("疼痛の性質", placeholder="例：鋭い痛み、鈍痛、灼熱感", key="plan_pain_quality")
-
-    config = JOINT_CONFIG[joint]
-    with tabs[2]:
-        rom_results = render_rom_assessment(joint, config["rom"])
-    with tabs[3]:
-        mmt_results = render_binary_assessment("MMT評価", "💪", joint, config["mmt"], "筋力低下なし", "筋力低下あり", "mmt")
-    with tabs[4]:
-        sensory_results = render_binary_assessment("感覚検査", "🖐️", joint, config["sensory"], "感覚異常なし", "感覚異常あり", "sensory")
-    with tabs[5]:
-        special_results = render_special_tests(joint, config["special_tests"])
-
-    with tabs[6]:
-        st.subheader("📝 計画書作成のための補足情報")
-        participation = st.text_area("生活上の困りごと・参加制限（任意）", placeholder="例：通勤時の歩行、仕事中の立位、家事動作に支障がある", height=120, key="plan_participation")
-        clinical_note = st.text_area("柔道整復師所見・補足（任意）", placeholder="例：腫脹、圧痛、歩容、固定状況、治癒経過など", height=120, key="plan_clinical_note")
-
-    with tabs[7]:
-        st.subheader("✅ 入力状況の確認")
-        pain_entered = any(v != "未評価" for v in (rest_nrs, movement_nrs, night_nrs)) or any((pain_location, pain_trigger, pain_quality))
-        st.markdown(
-            f"""
-| 項目 | 状況 |
-|---|---|
-| 傷病名 | {'入力済み' if disease_name else '⚠️ 未入力（必須）'} |
-| 対象 | {joint}（{side}） |
-| 疼痛 | {'入力あり' if pain_entered else '未入力'} |
-| ROM | 入力済み {count_evaluated(rom_results)} |
-| MMT | 入力済み {count_evaluated(mmt_results)} |
-| 感覚 | 入力済み {count_evaluated(sensory_results)} |
-| スペシャルテスト | 実施 {count_evaluated(special_results)} |
-| 生活・所見 | {'入力あり' if (participation or clinical_note) else '未入力'} |
-"""
+        st.radio(
+            "部位の数",
+            list(range(1, MAX_PLAN_PARTS + 1)),
+            format_func=lambda n: f"{n}部位",
+            horizontal=True,
+            key=PART_COUNT_KEY,
         )
-        st.caption("未入力の項目は、AIが『評価情報なし』として扱います。")
+        st.caption("部位の数や関節を変えると、上のタブ名が切り替わります。")
+        basics = [render_part_basic_info(i, part_count) for i in range(part_count)]
+        rehab_start_date = st.date_input("リハ開始日（全部位共通）", today_jst(), key="plan_rehab_start_date")
+
+    assessments = []
+    for i in range(part_count):
+        with tabs[i + 1]:
+            st.subheader(f"部位{i + 1}：{basics[i]['side']}{basics[i]['joint']}　{basics[i]['disease_name'] or '（傷病名未入力）'}")
+            assessments.append(render_part_assessment(i, basics[i]))
+
+    with tabs[part_count + 1]:
+        st.subheader("📝 計画書作成のための補足情報（全部位共通）")
+        participation = st.text_area("生活上の困りごと・参加制限（任意）", placeholder="例：通勤時の歩行、仕事中の立位、家事動作に支障がある", height=120, key="plan_participation")
+        clinical_note = st.text_area("柔道整復師所見・補足（任意）", placeholder="例：腫脹、圧痛、歩容、固定状況、治癒経過など。部位ごとの所見は「膝：〜」のように書くとAIが区別しやすくなります", height=120, key="plan_clinical_note")
+
+    with tabs[part_count + 2]:
+        st.subheader("✅ 入力状況の確認")
+        rows = []
+        for i, (basic, data) in enumerate(zip(basics, assessments)):
+            pain_entered = any(v != "未評価" for v in (data["rest_nrs"], data["movement_nrs"], data["night_nrs"])) or any(
+                (data["pain_location"], data["pain_trigger"], data["pain_quality"])
+            )
+            rows.append(
+                f"| 部位{i + 1}：{basic['side']}{basic['joint']} "
+                f"| {basic['disease_name'] or '⚠️ 未入力（必須）'} "
+                f"| {'入力あり' if pain_entered else '未入力'} "
+                f"| {count_evaluated(data['rom'])} | {count_evaluated(data['mmt'])} "
+                f"| {count_evaluated(data['sensory'])} | {count_evaluated(data['special'])} |"
+            )
+        st.markdown(
+            "| 部位 | 傷病名 | 疼痛 | ROM | MMT | 感覚 | テスト実施 |\n|---|---|---|---|---|---|---|\n" + "\n".join(rows)
+        )
+        st.caption(f"生活・所見：{'入力あり' if (participation or clinical_note) else '未入力'}　／　未入力の項目は、AIが『評価情報なし』として扱います。")
 
         render_input_backup_download("plan")
         if st.button("🚀 計画書生成開始", width="stretch", key="plan_generate"):
-            validation_warning = validate_plan_inputs(disease_name, onset_date, rehab_start_date)
+            validation_warning = validate_plan_inputs(basics, rehab_start_date)
             if not gemini_key:
                 st.error("APIキーを入力してください（左のサイドバー）")
             elif validation_warning:
                 st.warning(validation_warning)
             else:
+                parts = [
+                    PlanPart(
+                        joint=str(basic["joint"]),
+                        side=str(basic["side"]),
+                        disease_name=str(basic["disease_name"]),
+                        onset_date=basic["onset_date"],
+                        rest_nrs=data["rest_nrs"],
+                        movement_nrs=data["movement_nrs"],
+                        night_nrs=data["night_nrs"],
+                        pain_location=data["pain_location"],
+                        pain_trigger=data["pain_trigger"],
+                        pain_quality=data["pain_quality"],
+                        rom_summary=format_rom_results(data["rom"]),
+                        mmt_summary=format_binary_results(data["mmt"]),
+                        sensory_summary=format_binary_results(data["sensory"]),
+                        special_summary=format_special_results(data["special"]),
+                    )
+                    for basic, data in zip(basics, assessments)
+                ]
                 prompt = build_rehabilitation_plan_prompt(
-                    joint=joint,
-                    side=side,
-                    disease_name=disease_name,
-                    onset_date=onset_date,
+                    parts=parts,
                     rehab_start_date=rehab_start_date,
-                    rest_nrs=rest_nrs,
-                    movement_nrs=movement_nrs,
-                    night_nrs=night_nrs,
-                    pain_location=pain_location,
-                    pain_trigger=pain_trigger,
-                    pain_quality=pain_quality,
-                    rom_summary=format_rom_results(rom_results),
-                    mmt_summary=format_binary_results(mmt_results),
-                    sensory_summary=format_binary_results(sensory_results),
-                    special_summary=format_special_results(special_results),
                     participation=participation,
                     clinical_note=clinical_note,
                 )

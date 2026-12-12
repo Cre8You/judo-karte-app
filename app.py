@@ -7,7 +7,7 @@ from typing import Dict, List
 import streamlit as st
 
 import gemini_client
-from evaluation_config import JOINT_CONFIG, NRS_OPTIONS, ROM_FACTORS, SIDE_OPTIONS, SPECIAL_TEST_RESULTS
+from evaluation_config import JOINT_CONFIG, NRS_OPTIONS, ROM_FACTORS, SIDE_OPTIONS, SIDED_SPECIAL_TESTS, SPECIAL_TEST_HELP, SPECIAL_TEST_RESULTS, SPECIAL_TEST_SIDES
 from plan_prompt import MAX_PLAN_PARTS, PlanPart, build_rehabilitation_plan_prompt
 from plan_validation import validate_plan_inputs
 from gemini_errors import (
@@ -149,28 +149,65 @@ def render_binary_assessment(title: str, icon: str, key_base: str, items: List[s
     return results
 
 
-def render_special_tests(key_base: str, tests: List[str]) -> Dict[str, Dict[str, str]]:
+def special_test_entries(joint: str, side: str, tests: List[str]):
+    """画面に並べるスペシャルテストの欄を (表示名, キーの番号, 元のテスト名) で返す。
+
+    頸部・胸腰部の左右があるテストと、四肢で「両側」を選んだときは、右・左の2つの欄に分ける。
+    キーの番号は「テストの並び順」＋「_右/_左」。左右なしは以前と同じ番号だけのキーにする（保存ファイルとの互換のため）。
+    """
+    sided = set(SIDED_SPECIAL_TESTS.get(joint, []))
+    entries = []
+    for index, test_name in enumerate(tests):
+        if test_name in sided or (side == "両側" and joint not in SIDED_SPECIAL_TESTS):
+            for test_side in SPECIAL_TEST_SIDES:
+                entries.append((f"{test_name}（{test_side}）", f"{index}_{test_side}", test_name))
+        else:
+            entries.append((test_name, str(index), test_name))
+    return entries
+
+
+def render_special_tests(key_base: str, joint: str, side: str, tests: List[str]) -> Dict[str, Dict[str, str]]:
     results: Dict[str, Dict[str, str]] = {}
     st.subheader("🧪 スペシャルテスト")
-    st.caption("各テストの結果を選び、陽性・判定困難の場合は所見を補足できます。")
-    for index, test_name in enumerate(tests):
-        result_col, note_col = st.columns([1.4, 2.6])
-        with result_col:
-            result = st.selectbox(
-                test_name,
-                SPECIAL_TEST_RESULTS,
-                key=f"{key_base}_special_result_{index}",
-            )
-        with note_col:
-            note = ""
-            if result in ["陽性", "判定困難"]:
-                note = st.text_input(
-                    f"{test_name}の所見（任意）",
-                    placeholder="例：疼痛誘発、不安感、弛緩性、クリックなど",
-                    key=f"{key_base}_special_note_{index}",
+    st.caption("各テストの結果を選び、陽性・判定困難の場合は所見を補足できます。テスト名の横の「？」で方法と陽性所見を確認できます。")
+    if joint in SIDED_SPECIAL_TESTS:
+        st.caption("症状の出る側がわかるよう、左右があるテストは（右）（左）に分けています。")
+    elif side == "両側":
+        st.caption("「両側」を選んでいるので、すべてのテストを（右）（左）に分けています。")
+    entries = special_test_entries(joint, side, tests)
+    has_sides = any(key_suffix.endswith(tuple(SPECIAL_TEST_SIDES)) for _, key_suffix, _ in entries)
+    # テストが増えたので、横に並べて縦に長くなりすぎないようにする。所見欄は陽性・判定困難のときだけ出す。
+    # 左右に分けるときは2列にして、同じテストの（右）（左）が必ず同じ行に並ぶようにする。
+    columns_per_row = 2 if has_sides else 3
+    rows: List[list] = []
+    for entry in entries:
+        is_sided = entry[1].endswith(tuple(SPECIAL_TEST_SIDES))
+        if is_sided and entry[1].endswith(SPECIAL_TEST_SIDES[0]):
+            rows.append([entry])  # （右）で新しい行を始める
+        elif is_sided:
+            rows[-1].append(entry)  # （左）は（右）と同じ行
+        elif rows and len(rows[-1]) < columns_per_row and not rows[-1][0][1].endswith(tuple(SPECIAL_TEST_SIDES)):
+            rows[-1].append(entry)
+        else:
+            rows.append([entry])
+    for row in rows:
+        columns = st.columns(columns_per_row)
+        for offset, (label, key_suffix, test_name) in enumerate(row):
+            with columns[offset]:
+                result = st.selectbox(
+                    label,
+                    SPECIAL_TEST_RESULTS,
+                    key=f"{key_base}_special_result_{key_suffix}",
+                    help=SPECIAL_TEST_HELP.get(test_name),  # 「？」に方法と陽性所見を表示
                 )
-        results[test_name] = {"result": result, "note": note}
-        st.divider()
+                note = ""
+                if result in ["陽性", "判定困難"]:
+                    note = st.text_input(
+                        f"{label}の所見（任意）",
+                        placeholder="例：疼痛誘発、不安感、クリック",
+                        key=f"{key_base}_special_note_{key_suffix}",
+                    )
+            results[label] = {"result": result, "note": note}
     return results
 
 
@@ -191,10 +228,21 @@ def format_binary_results(results: Dict[str, str]) -> str:
 
 
 def format_special_results(results: Dict[str, Dict[str, str]]) -> str:
+    """実施したテストだけを並べ、残りは「上記以外は未実施」とまとめる。
+
+    テストが部位あたり最大17項目に増えたため、未実施を1行ずつ送るとAIへの入力が長くなり、
+    実施した結果が埋もれやすくなる。
+    """
     lines = []
     for test_name, data in results.items():
+        if data["result"] == "未実施":
+            continue
         suffix = f"（{data['note']}）" if data["note"] else ""
         lines.append(f"・{test_name}：{data['result']}{suffix}")
+    if not lines:
+        return "・すべて未実施"
+    if len(lines) < len(results):
+        lines.append("・上記以外のテストは未実施")
     return "\n".join(lines)
 
 
@@ -641,7 +689,7 @@ def render_part_assessment(part_index: int, basic: Dict[str, object]) -> Dict[st
     with sub_tabs[3]:
         sensory_results = render_binary_assessment("感覚検査", "🖐️", key_base, config["sensory"], "感覚異常なし", "感覚異常あり", "sensory")
     with sub_tabs[4]:
-        special_results = render_special_tests(key_base, config["special_tests"])
+        special_results = render_special_tests(key_base, joint, str(basic["side"]), config["special_tests"])
     return {
         "rest_nrs": rest_nrs,
         "movement_nrs": movement_nrs,

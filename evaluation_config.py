@@ -208,3 +208,20 @@ SPECIAL_TEST_HELP = {
     "足根管部Tinel sign": "【方法】内果の後下方（足根管部）を叩打する。【陽性】足底への放散痛やしびれ（足根管症候群）。",
     "中足部回旋ストレステスト": "【方法】後足部を固定し、前足部に回内・回外のねじりストレスを加える。【陽性】中足部の疼痛（リスフラン関節損傷など）。",
 }
+
+# 頸部・胸腰部で、症状の出る側（右・左）を分けて記録するテスト。
+# 体幹は「左右」欄が使いにくいため、これらは常に右・左の2つの欄を出す。
+# 正中で行うテスト（叩打痛、Valsalva、Lhermitte徴候など）は1つの欄のまま。
+# 四肢は「左右」で「両側」を選んだときに、すべてのテストを右・左に分ける（app.py）。
+SIDED_SPECIAL_TESTS = {
+    "頸部": [
+        "Spurling test", "頸椎牽引テスト", "ULTT", "Jackson compression test", "Cervical Flexion-Rotation Test",
+        "肩外転テスト（Bakody徴候）", "Hoffmann反射", "Trömner反射", "Babinski反射", "足クローヌス",
+        "Adson test", "Wright test", "Eden test",
+    ],
+    "胸腰部": [
+        "SLR", "Slump test", "大腿神経伸張テスト", "Kemp test", "仙腸関節誘発テスト", "Bragard test",
+        "Active-SLR", "Newton test", "Gaenslen test", "Thigh thrust test",
+    ],
+}
+SPECIAL_TEST_SIDES = ["右", "左"]

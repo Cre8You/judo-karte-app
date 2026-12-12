@@ -135,6 +135,27 @@ class GeminiAppTest(unittest.TestCase):
         self.assertNotIn('部位2テスト', prompt)
         self.assertIn('■対象部位', prompt)
 
+    def test_special_test_entries_split_sides(self):
+        import app
+        neck = app.special_test_entries('頸部', '該当なし', ['Spurling test', 'Lhermitte徴候'])
+        self.assertEqual(neck, [('Spurling test（右）', '0_右', 'Spurling test'), ('Spurling test（左）', '0_左', 'Spurling test'),
+                                ('Lhermitte徴候', '1', 'Lhermitte徴候')])
+        self.assertEqual(app.special_test_entries('膝関節', '右', ['Lachman test']), [('Lachman test', '0', 'Lachman test')])
+        self.assertEqual([e[0] for e in app.special_test_entries('膝関節', '両側', ['Lachman test'])],
+                         ['Lachman test（右）', 'Lachman test（左）'])
+
+    def test_neck_spurling_right_side_reaches_prompt(self):
+        at = self.open_plan()
+        at.text_input(key='plan_disease_name').set_value('頸椎症性神経根症テスト')
+        at.selectbox(key='plan_頸部_special_result_0_右').set_value('陽性').run()
+        self.assertEqual(at.selectbox(key='plan_頸部_special_result_0_左').value, '未実施')
+        at.sidebar.text_input[0].set_value('DUMMY_API_KEY')
+        with patch('gemini_client.make_client'), patch('gemini_client.open_stream', return_value=('ok', iter([]))) as opener:
+            at.button(key='plan_generate').click().run()
+            prompt = opener.call_args.args[2]
+        self.assertIn('・Spurling test（右）：陽性', prompt)
+        self.assertNotIn('Spurling test（左）', prompt)
+
     def test_special_tests_send_only_performed_results(self):
         results = {
             'Lachman test': {'result': '陽性', 'note': '終末感なし'},

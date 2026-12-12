@@ -1,6 +1,6 @@
 import unittest
 
-from evaluation_config import JOINT_CONFIG, ROM_FACTORS, SPECIAL_TEST_HELP
+from evaluation_config import JOINT_CONFIG, ROM_FACTORS, SIDED_SPECIAL_TESTS, SPECIAL_TEST_HELP
 
 
 class EvaluationConfigTest(unittest.TestCase):
@@ -43,6 +43,16 @@ class EvaluationConfigTest(unittest.TestCase):
             for test in tests:
                 self.assertIn("【方法】", SPECIAL_TEST_HELP.get(test, ""), f"{joint}: {test}")
                 self.assertIn("【陽性】", SPECIAL_TEST_HELP[test], f"{joint}: {test}")
+
+
+    def test_sided_tests_exist_in_joint_lists(self):
+        for joint, tests in SIDED_SPECIAL_TESTS.items():
+            for test in tests:
+                self.assertIn(test, JOINT_CONFIG[joint]["special_tests"], f"{joint}: {test}")
+        # 正中で行うテストは左右に分けない
+        for midline in ["叩打痛（棘突起）", "Valsalva test", "Prone instability test"]:
+            self.assertNotIn(midline, SIDED_SPECIAL_TESTS["胸腰部"])
+        self.assertNotIn("Lhermitte徴候", SIDED_SPECIAL_TESTS["頸部"])
 
 
 if __name__ == "__main__":
